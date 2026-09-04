@@ -2,9 +2,10 @@ Goldcrest- hooks
 ================
 
 A simple hooks library for your Go projects.
-Highly inspired from [Wagtail&#39;s](https://wagtail.org) hooks system.
+Highly inspired from [Wagtails'](https://wagtail.org) hooks system.
 
-## How to install
+How to install
+---------------
 
 Easily install this with `go get`:
 
@@ -12,7 +13,8 @@ Easily install this with `go get`:
 go get github.com/Nigel2392/goldcrest@latest
 ```
 
-## How to use
+How to use
+---------------
 
 We can register hooks by specyfing a name, order and functions for that hook.
 
@@ -24,10 +26,10 @@ Example:
 type MyIntFunc func([]int) []int
 
 goldcrest.Register(
-	"construct_int_list", -1,
-	func(list []int) []int {
-		return append(list, 1)
-	},
+    "construct_int_list", -1,
+    func(list []int) []int {
+        return append(list, 1)
+    },
 )
 ```
 
@@ -39,7 +41,7 @@ myIntList = append(myIntList, 1, 2, 3)
 
 var hookList = goldcrest.Get[MyIntFunc]("construct_int_list")
 for _, hook := range hookList {
-	myIntList = hook(myIntList)
+    myIntList = hook(myIntList)
 }
 
 ```
@@ -52,7 +54,8 @@ We can also unregister the hook.
 goldcrest.Unregister("construct_int_list")
 ```
 
-## Implementation Details
+Implementation Details
+---------------
 
 Hooks should be registered at initialization, this should probably not be done dynamically.
 
@@ -68,7 +71,7 @@ var myHooksRegistry = make(goldcrest.HookRegistry)
 
 // Register a hook to your custom registry
 myHooksRegistry.register(
-	// ... Same as before
+    // ... Same as before
 )
 
 // Get a hook from your custom registry.
