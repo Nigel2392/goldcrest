@@ -6,7 +6,6 @@ import (
 	"iter"
 	"reflect"
 	"slices"
-	"sync"
 )
 
 var (
@@ -30,14 +29,11 @@ type hookData struct {
 }
 
 type _Hook struct {
-	NumArgs  int
-	Variadic bool
-	VFunc    reflect.Value
-	TFunc    reflect.Type
-	Order    int
-	Func     interface{}
-	fun      interface{} // cached type- cast function
-	mu       sync.Mutex
+	VFunc reflect.Value
+	TFunc reflect.Type
+	Order int
+	Func  interface{}
+	fun   interface{} // cached type- cast function
 }
 
 func (h *_Hook) FuncFor[T any](typeOfT reflect.Type) T {
@@ -83,12 +79,10 @@ func newHook(order int, f interface{}) *_Hook {
 	}
 
 	return &_Hook{
-		NumArgs:  tFunc.NumIn(),
-		Variadic: tFunc.IsVariadic(),
-		VFunc:    vFunc,
-		TFunc:    tFunc,
-		Order:    order,
-		Func:     f,
+		VFunc: vFunc,
+		TFunc: tFunc,
+		Order: order,
+		Func:  f,
 	}
 }
 
@@ -128,11 +122,19 @@ func (r HookRegistry) Get[T any](identifiers ...string) (h []T) {
 	}
 
 	var totalLen int
+	var presentIdentifierHooks int
 	for _, identifier := range identifiers {
-		totalLen += len(r[identifier].Hooks)
+		cur := len(r[identifier].Hooks)
+		totalLen += cur
+		if cur > 0 {
+			presentIdentifierHooks++
+		}
 	}
 
-	h = make([]T, 0, totalLen)
+	if presentIdentifierHooks > 1 {
+		h = make([]T, 0, totalLen)
+	}
+
 	for _, identifier := range identifiers {
 		var hd, ok = r[identifier]
 		if !ok || len(hd.Hooks) == 0 {
@@ -142,7 +144,11 @@ func (r HookRegistry) Get[T any](identifiers ...string) (h []T) {
 		if __USE_CACHING && hd.flag&hdFlagCached == hdFlagCached {
 			v, ok := hd.chooks.([]T)
 			if ok {
-				h = append(h, v...)
+				if presentIdentifierHooks == 1 {
+					h = v
+				} else {
+					h = append(h, v...)
+				}
 				continue
 			}
 		}
@@ -162,6 +168,11 @@ func (r HookRegistry) Get[T any](identifiers ...string) (h []T) {
 		startIdx := len(h)
 		endIdx := startIdx + len(hd.Hooks)
 		typeOfT := reflect.TypeFor[T]()
+
+		if presentIdentifierHooks == 1 {
+			h = make([]T, 0, len(hd.Hooks))
+		}
+
 		for _, hook := range hd.Hooks {
 			h = append(h, hook.FuncFor[T](typeOfT))
 		}
@@ -197,9 +208,14 @@ func (r HookRegistry) GetIter[T any](identifiers ...string) (int, iter.Seq[T]) {
 			}
 
 			if __USE_CACHING && hd.flag&hdFlagCached == hdFlagCached {
-				v, ok := hd.chooks.([]T)
+				itr, ok := hd.chooks.([]T)
 				if ok {
-					slices.Values(v)(yield)
+					for _, v := range itr {
+						if !yield(v) {
+							return
+						}
+					}
+
 					continue
 				}
 			}
@@ -216,11 +232,18 @@ func (r HookRegistry) GetIter[T any](identifiers ...string) (int, iter.Seq[T]) {
 
 		buildHooks:
 			// Cast the hooks back to function types
-			cachedHooks := make([]T, len(hd.Hooks))
+			var cachedHooks []T
+			if __USE_CACHING {
+				cachedHooks = make([]T, len(hd.Hooks))
+			}
+
 			typeOfT := reflect.TypeFor[T]()
 			for i, hook := range hd.Hooks {
-				cachedHooks[i] = hook.FuncFor[T](typeOfT)
-				if !yield(cachedHooks[i]) {
+				hookFn := hook.FuncFor[T](typeOfT)
+				if __USE_CACHING {
+					cachedHooks[i] = hookFn
+				}
+				if !yield(hookFn) {
 					return
 				}
 			}

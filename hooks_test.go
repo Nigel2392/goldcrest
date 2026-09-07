@@ -320,22 +320,84 @@ func BenchmarkGet(b *testing.B) {
 	}
 	b.Run("Slice", func(b *testing.B) {
 		for _, t := range benchTests {
-			n := getBenchName(t)
-			b.Run(n, func(b *testing.B) {
-				runBenchmark(b, bs{t.sort, t.cache, false})
+			b.Run(getBenchName(t), func(b *testing.B) {
+				__USE_CACHING = t.cache
 
+				v := 0
+				order := 0
+				reg := make(HookRegistry)
+				for i := range REGISTER_FUNC_COUNT {
+
+					if t.sort {
+						order = REGISTER_FUNC_COUNT - i
+					}
+
+					reg.Register("bench", order,
+						func() int {
+							v++
+							return v
+						},
+						func() int {
+							v += 2
+							return v
+						},
+					)
+				}
+
+				b.ResetTimer()
+
+				for b.Loop() {
+					for _, f := range GetFrom[TestFuncInt](reg, "bench") {
+						f()
+					}
+				}
+
+				if v != (3*REGISTER_FUNC_COUNT)*b.N {
+					b.Fatalf("value should be %d, got %d", 3*b.N, v)
+				}
 			})
 		}
 	})
 
 	b.Run("Iter", func(b *testing.B) {
 		for _, t := range benchTests {
-			n := getBenchName(t)
-			b.Run(n, func(b *testing.B) {
-				runBenchmark(b, bs{t.sort, t.cache, true})
+			b.Run(getBenchName(t), func(b *testing.B) {
+				__USE_CACHING = t.cache
+
+				v := 0
+				order := 0
+				reg := make(HookRegistry)
+				for i := range REGISTER_FUNC_COUNT {
+
+					if t.sort {
+						order = REGISTER_FUNC_COUNT - i
+					}
+
+					reg.Register("bench", order,
+						func() int {
+							v++
+							return v
+						},
+						func() int {
+							v += 2
+							return v
+						},
+					)
+				}
+
+				b.ResetTimer()
+
+				for b.Loop() {
+					_, iter := GetIterFrom[TestFuncInt](reg, "bench")
+					for fn := range iter {
+						fn()
+					}
+				}
 			})
 		}
 	})
+
+	__USE_CACHING = true
 }
 
 func getBenchName(t struct{ sort, cache bool }) (n string) {
@@ -350,55 +412,4 @@ func getBenchName(t struct{ sort, cache bool }) (n string) {
 		n = "SortedCache"
 	}
 	return
-}
-
-func runBenchmark(b *testing.B, t struct {
-	sort  bool
-	cache bool
-	iter  bool
-}) {
-
-	__USE_CACHING = t.cache
-
-	v := 0
-	order := 0
-	reg := make(HookRegistry)
-	for i := range REGISTER_FUNC_COUNT {
-
-		if t.sort {
-			order = REGISTER_FUNC_COUNT - i
-		}
-
-		reg.Register("bench", order,
-			func() int {
-				v++
-				return v
-			},
-			func() int {
-				v += 2
-				return v
-			},
-		)
-	}
-
-	b.ResetTimer()
-
-	if t.iter {
-		for b.Loop() {
-			_, iter := GetIterFrom[TestFuncInt](reg, "bench")
-			for fn := range iter {
-				fn()
-			}
-		}
-	} else {
-		for b.Loop() {
-			for _, f := range GetFrom[TestFuncInt](reg, "bench") {
-				f()
-			}
-		}
-	}
-
-	if v != (3*REGISTER_FUNC_COUNT)*b.N {
-		b.Fatalf("value should be %d, got %d", 3*b.N, v)
-	}
 }
