@@ -18,7 +18,8 @@ func (t *hook[T]) Get(identifiers ...string) (h []T) {
 }
 
 func (t *hook[T]) GetIter(identifiers ...string) iter.Seq[T] {
-	return t.registry.GetIter[T](identifiers...)
+	_, i := t.registry.GetIter[T](identifiers...)
+	return i
 }
 
 func (t *hook[T]) Register(order int, fn T) {
