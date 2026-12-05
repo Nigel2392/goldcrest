@@ -4,6 +4,10 @@ import (
 	"testing"
 )
 
+type TestFuncInt func() int
+
+const REGISTER_FUNC_COUNT = 5000
+
 func TestHooks(t *testing.T) {
 	type MyIntFunc func([]int) []int
 
@@ -16,7 +20,7 @@ func TestHooks(t *testing.T) {
 	var myIntList = make([]int, 0)
 	myIntList = append(myIntList, 1, 2, 3)
 
-	var hookList = GetIter[MyIntFunc]("construct_int_list")
+	var _, hookList = GetIter[MyIntFunc]("construct_int_list")
 	for hook := range hookList {
 		myIntList = hook(myIntList)
 	}
@@ -87,7 +91,7 @@ func TestHooksTypeCastPanic(t *testing.T) {
 		}
 	}()
 
-	var _ = Get[func() int]("test_type_cast")
+	var _ = Get[TestFuncInt]("test_type_cast")
 
 }
 
@@ -120,7 +124,7 @@ func TestRegistryGetFrom(t *testing.T) {
 	reg := make(HookRegistry)
 	reg.Register("custom_registry_hook", 0, func() int { return 42 })
 
-	hooks := GetFrom[func() int](reg, "custom_registry_hook")
+	hooks := GetFrom[TestFuncInt](reg, "custom_registry_hook")
 	if len(hooks) != 1 {
 		t.Fatalf("Expected 1 hook, got %d", len(hooks))
 	}
@@ -135,14 +139,14 @@ func TestCacheInvalidationOnRegister(t *testing.T) {
 	reg.Register("cache_test", 0, func() int { return 1 })
 
 	// Initial get builds the cache flag
-	hooks := GetFrom[func() int](reg, "cache_test")
+	hooks := GetFrom[TestFuncInt](reg, "cache_test")
 	if len(hooks) != 1 {
 		t.Fatalf("Expected 1 hook, got %d", len(hooks))
 	}
 
 	// Registering another hook should invalidate the hdFlagCached flag
 	reg.Register("cache_test", 0, func() int { return 2 })
-	hooks2 := GetFrom[func() int](reg, "cache_test")
+	hooks2 := GetFrom[TestFuncInt](reg, "cache_test")
 	if len(hooks2) != 2 {
 		t.Fatalf("Expected 2 hooks after registering second hook (cache invalidated), got %d", len(hooks2))
 	}
@@ -154,7 +158,7 @@ func TestMultipleIdentifiersGet(t *testing.T) {
 	reg.Register("id2", 0, func() int { return 20 })
 
 	// Requesting multiple valid and invalid IDs
-	hooks := GetFrom[func() int](reg, "id1", "id2", "unknown_id")
+	hooks := GetFrom[TestFuncInt](reg, "id1", "id2", "unknown_id")
 	if len(hooks) != 2 {
 		t.Fatalf("Expected 2 hooks, got %d: %v: %v", len(hooks), hooks, reg)
 	}
@@ -173,7 +177,7 @@ func TestRegisterMultipleHooksAtOnce(t *testing.T) {
 		func() int { return 3 },
 	)
 
-	hooks := GetFrom[func() int](reg, "multi_hook")
+	hooks := GetFrom[TestFuncInt](reg, "multi_hook")
 	if len(hooks) != 3 {
 		t.Fatalf("Expected 3 hooks, got %d", len(hooks))
 	}
@@ -189,7 +193,7 @@ func TestSortOrderNonZeroSkipSort(t *testing.T) {
 	reg.Register("skip_sort", 100, func() int { return 1 })
 	reg.Register("skip_sort", -100, func() int { return 2 })
 
-	hooks := GetFrom[func() int](reg, "skip_sort")
+	hooks := GetFrom[TestFuncInt](reg, "skip_sort")
 	if len(hooks) != 2 {
 		t.Fatalf("Expected 2 hooks, got %d", len(hooks))
 	}
@@ -208,7 +212,7 @@ func TestHooksCaching(t *testing.T) {
 		t.Error("Expected cache to not be set before Get")
 	}
 
-	GetFrom[func() int](reg, "cache_check")
+	GetFrom[TestFuncInt](reg, "cache_check")
 
 	if reg["cache_check"].flag&hdFlagCached == 0 {
 		t.Error("Expected cache to be set after Get")
@@ -220,7 +224,8 @@ func TestHooksCaching(t *testing.T) {
 		t.Error("Expected cache to be cleared after Register")
 	}
 
-	for range GetIterFrom[func() int](reg, "cache_check") {
+	_, iter := GetIterFrom[TestFuncInt](reg, "cache_check")
+	for range iter {
 	}
 
 	if reg["cache_check"].flag&hdFlagCached == 0 {
@@ -229,49 +234,182 @@ func TestHooksCaching(t *testing.T) {
 }
 
 func BenchmarkGetCached(b *testing.B) {
+	__USE_CACHING = true
+	v := 0
 	reg := make(HookRegistry)
-	reg.Register("bench", 0, func() int { return 1 }, func() int { return 2 })
-	GetFrom[func() int](reg, "bench") // cache it
-
-	b.ResetTimer()
-	for b.Loop() {
-		_ = GetFrom[func() int](reg, "bench")
+	for range REGISTER_FUNC_COUNT {
+		reg.Register("bench", 0,
+			func() int {
+				v++
+				return v
+			},
+			func() int {
+				v += 2
+				return v
+			},
+		)
 	}
-}
 
-func BenchmarkGetUncached(b *testing.B) {
-	b.ResetTimer()
-	b.StopTimer()
-	reg := make(HookRegistry)
-	reg.Register("bench", 0, func() int { return 1 }, func() int { return 2 })
-	b.StartTimer()
-
-	for b.Loop() {
-		_ = GetFrom[func() int](reg, "bench")
-	}
-}
-
-func BenchmarkGetIterCached(b *testing.B) {
-	reg := make(HookRegistry)
-	reg.Register("bench", 0, func() int { return 1 }, func() int { return 2 })
-	for range GetIterFrom[func() int](reg, "bench") {
-	} // cache it
+	_ = GetFrom[TestFuncInt](reg, "bench")
 
 	b.ResetTimer()
+	var funcs []TestFuncInt
+
 	for b.Loop() {
-		for range GetIterFrom[func() int](reg, "bench") {
+		funcs = GetFrom[TestFuncInt](reg, "bench")
+		for _, f := range funcs {
+			f()
 		}
 	}
+
+	if v != (3*REGISTER_FUNC_COUNT)*b.N {
+		b.Fatalf("value should be %d, got %d", 3*b.N, v)
+	}
 }
 
-func BenchmarkGetIterUncached(b *testing.B) {
+func BenchmarkGetCachedSorted(b *testing.B) {
+	__USE_CACHING = true
+	v := 0
+	reg := make(HookRegistry)
+	for i := range REGISTER_FUNC_COUNT {
+		reg.Register("bench", REGISTER_FUNC_COUNT-i,
+			func() int {
+				v++
+				return v
+			},
+			func() int {
+				v += 2
+				return v
+			},
+		)
+	}
+
+	_ = GetFrom[TestFuncInt](reg, "bench")
+
 	b.ResetTimer()
+	var funcs []TestFuncInt
+
 	for b.Loop() {
-		b.StopTimer()
-		reg := make(HookRegistry)
-		reg.Register("bench", 0, func() int { return 1 }, func() int { return 2 })
-		b.StartTimer()
-		for range GetIterFrom[func() int](reg, "bench") {
+		funcs = GetFrom[TestFuncInt](reg, "bench")
+		for _, f := range funcs {
+			f()
 		}
 	}
+
+	if v != (3*REGISTER_FUNC_COUNT)*b.N {
+		b.Fatalf("value should be %d, got %d", 3*b.N, v)
+	}
+}
+
+var benchTests = []struct {
+	sort  bool
+	cache bool
+}{
+	{false, false},
+	{false, true},
+	{true, false},
+	{true, true},
+}
+
+func BenchmarkGet(b *testing.B) {
+
+	type bs = struct {
+		sort  bool
+		cache bool
+		iter  bool
+	}
+	b.Run("Slice", func(b *testing.B) {
+		for _, t := range benchTests {
+			b.Run(getBenchName(t), func(b *testing.B) {
+				__USE_CACHING = t.cache
+
+				v := 0
+				order := 0
+				reg := make(HookRegistry)
+				for i := range REGISTER_FUNC_COUNT {
+
+					if t.sort {
+						order = REGISTER_FUNC_COUNT - i
+					}
+
+					reg.Register("bench", order,
+						func() int {
+							v++
+							return v
+						},
+						func() int {
+							v += 2
+							return v
+						},
+					)
+				}
+
+				b.ResetTimer()
+
+				for b.Loop() {
+					for _, f := range GetFrom[TestFuncInt](reg, "bench") {
+						f()
+					}
+				}
+
+				if v != (3*REGISTER_FUNC_COUNT)*b.N {
+					b.Fatalf("value should be %d, got %d", 3*b.N, v)
+				}
+			})
+		}
+	})
+
+	b.Run("Iter", func(b *testing.B) {
+		for _, t := range benchTests {
+			b.Run(getBenchName(t), func(b *testing.B) {
+				__USE_CACHING = t.cache
+
+				v := 0
+				order := 0
+				reg := make(HookRegistry)
+				for i := range REGISTER_FUNC_COUNT {
+
+					if t.sort {
+						order = REGISTER_FUNC_COUNT - i
+					}
+
+					reg.Register("bench", order,
+						func() int {
+							v++
+							return v
+						},
+						func() int {
+							v += 2
+							return v
+						},
+					)
+				}
+
+				b.ResetTimer()
+
+				for b.Loop() {
+					_, iter := GetIterFrom[TestFuncInt](reg, "bench")
+					for fn := range iter {
+						fn()
+					}
+				}
+			})
+		}
+	})
+
+	__USE_CACHING = true
+}
+
+func getBenchName(t struct{ sort, cache bool }) (n string) {
+	switch {
+	case !t.sort && !t.cache:
+		n = "NoModifiers"
+	case !t.sort && t.cache:
+		n = "Cache"
+	case t.sort && !t.cache:
+		n = "Sorted"
+	case t.sort && t.cache:
+		n = "SortedCache"
+	}
+	return
 }

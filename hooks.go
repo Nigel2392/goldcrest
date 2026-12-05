@@ -1,13 +1,18 @@
 package goldcrest
 
 import (
+	"cmp"
 	"fmt"
 	"iter"
 	"reflect"
 	"slices"
 )
 
-var DefaultRegistry = make(HookRegistry)
+var (
+	DefaultRegistry = make(HookRegistry)
+
+	__USE_CACHING bool = true // used for tests
+)
 
 type hookDataFlag uint8
 
@@ -19,27 +24,49 @@ const (
 
 type hookData struct {
 	flag   hookDataFlag
-	hooks  []*_Hook
 	chooks any // cached
+	Hooks  []*_Hook
 }
 
 type _Hook struct {
-	NumArgs  int
-	Variadic bool
-	VFunc    reflect.Value
-	TFunc    reflect.Type
-	Order    int
-	Func     interface{}
+	VFunc reflect.Value
+	TFunc reflect.Type
+	Order int
+	Func  interface{}
+	fun   interface{} // cached type- cast function
+}
+
+func (h *_Hook) FuncFor[T any](typeOfT reflect.Type) T {
+	if __USE_CACHING {
+		if fn, ok := h.fun.(T); ok {
+			return fn
+		}
+	}
+
+	switch {
+	case h.TFunc == typeOfT:
+		h.fun = h.VFunc.Interface().(T)
+
+	case h.TFunc.ConvertibleTo(typeOfT):
+		h.fun = h.VFunc.Convert(typeOfT).Interface().(T)
+
+	case h.TFunc.AssignableTo(typeOfT):
+		h.fun = h.VFunc.Interface().(T)
+
+	default:
+		panic(fmt.Sprintf(
+			"hook %p is not of type %T but %s, cannot convert.",
+			h, h.Func, typeOfT,
+		))
+	}
+
+	return h.fun.(T)
 }
 
 // Create a new hook
 func newHook(order int, f interface{}) *_Hook {
 	if h, ok := f.(*_Hook); ok {
 		return h
-	}
-
-	if h, ok := f.(_Hook); ok {
-		return &h
 	}
 
 	var (
@@ -52,12 +79,10 @@ func newHook(order int, f interface{}) *_Hook {
 	}
 
 	return &_Hook{
-		NumArgs:  tFunc.NumIn(),
-		Variadic: tFunc.IsVariadic(),
-		VFunc:    vFunc,
-		TFunc:    tFunc,
-		Order:    order,
-		Func:     f,
+		VFunc: vFunc,
+		TFunc: tFunc,
+		Order: order,
+		Func:  f,
 	}
 }
 
@@ -77,10 +102,10 @@ func (r HookRegistry) Connect[T any](hookName string) Hook[T] {
 func (h HookRegistry) Register(identifier string, order int, hooks ...interface{}) {
 	var d, ok = h[identifier]
 	if !ok {
-		d.hooks = make([]*_Hook, 0)
+		d.Hooks = make([]*_Hook, 0)
 	}
 
-	if len(hooks) > 0 {
+	if __USE_CACHING && len(hooks) > 0 {
 		d.flag = d.flag &^ hdFlagCached
 	}
 
@@ -91,7 +116,7 @@ func (h HookRegistry) Register(identifier string, order int, hooks ...interface{
 			d.flag = d.flag | hdFlagNonZeroOrdering
 		}
 
-		d.hooks = append(d.hooks, hookVal)
+		d.Hooks = append(d.Hooks, hookVal)
 	}
 
 	h[identifier] = d
@@ -104,20 +129,37 @@ func (r HookRegistry) Get[T any](identifiers ...string) (h []T) {
 	}
 
 	if len(r) == 0 {
-		return nil
+		return h
 	}
 
-	var hookList = make([]T, 0)
+	var totalLen int
+	var presentIdentifierHooks int
+	for _, identifier := range identifiers {
+		cur := len(r[identifier].Hooks)
+		totalLen += cur
+		if cur > 0 {
+			presentIdentifierHooks++
+		}
+	}
+
+	if presentIdentifierHooks > 1 {
+		h = make([]T, 0, totalLen)
+	}
+
 	for _, identifier := range identifiers {
 		var hd, ok = r[identifier]
-		if !ok {
+		if !ok || len(hd.Hooks) == 0 {
 			continue
 		}
 
-		if hd.flag&hdFlagCached == hdFlagCached {
+		if __USE_CACHING && hd.flag&hdFlagCached == hdFlagCached {
 			v, ok := hd.chooks.([]T)
 			if ok {
-				hookList = append(hookList, v...)
+				if presentIdentifierHooks == 1 {
+					h = v
+				} else {
+					h = append(h, v...)
+				}
 				continue
 			}
 		}
@@ -127,56 +169,64 @@ func (r HookRegistry) Get[T any](identifiers ...string) (h []T) {
 		}
 
 		// Sort the hooks by order.
-		slices.SortFunc(hd.hooks, func(i, j *_Hook) int {
+		slices.SortFunc(hd.Hooks, func(i, j *_Hook) int {
 			// Sort by order, the higher the order the later it is called
-			if i.Order < j.Order {
-				return -1
-			} else if i.Order > j.Order {
-				return 1
-			}
-			return 0
+			return cmp.Compare(i.Order, j.Order)
 		})
 
 	buildHooks:
 		// Cast the hooks back to function types
-		cachedHooks := make([]T, len(hd.hooks))
+		startIdx := len(h)
+		endIdx := startIdx + len(hd.Hooks)
 		typeOfT := reflect.TypeFor[T]()
 
-		for i, hook := range hd.hooks {
-			if hook.TFunc.ConvertibleTo(typeOfT) {
-				cachedHooks[i] = hook.VFunc.Convert(typeOfT).Interface().(T)
-			} else {
-				panic(fmt.Sprintf("hook %d is not of type %T but %s, cannot convert.", i, hook.Func, typeOfT))
-			}
+		if presentIdentifierHooks == 1 {
+			h = make([]T, 0, len(hd.Hooks))
 		}
 
-		hd.chooks = cachedHooks
+		for _, hook := range hd.Hooks {
+			h = append(h, hook.FuncFor[T](typeOfT))
+		}
+
+		if !__USE_CACHING {
+			continue
+		}
+
+		hd.chooks = h[startIdx:endIdx]
 		hd.flag = hd.flag | hdFlagCached
-		hookList = append(hookList, cachedHooks...)
+		r[identifier] = hd
 	}
 
-	return hookList
+	return h
 }
 
 // Get the hooks, casting the interfaces back to functions
-func (r HookRegistry) GetIter[T any](identifiers ...string) iter.Seq[T] {
+func (r HookRegistry) GetIter[T any](identifiers ...string) (int, iter.Seq[T]) {
 	if len(identifiers) == 0 {
 		panic("no identifiers provided")
 	}
 
-	var zero T
-	return func(yield func(T) bool) {
+	var totalLen int
+	for _, identifier := range identifiers {
+		totalLen += len(r[identifier].Hooks)
+	}
+
+	return totalLen, func(yield func(T) bool) {
 		for _, identifier := range identifiers {
 			var hd, ok = r[identifier]
-			if !ok {
-				yield(zero)
-				return
+			if !ok || len(hd.Hooks) == 0 {
+				continue
 			}
 
-			if hd.flag&hdFlagCached == hdFlagCached {
-				v, ok := hd.chooks.([]T)
+			if __USE_CACHING && hd.flag&hdFlagCached == hdFlagCached {
+				itr, ok := hd.chooks.([]T)
 				if ok {
-					slices.Values(v)(yield)
+					for _, v := range itr {
+						if !yield(v) {
+							return
+						}
+					}
+
 					continue
 				}
 			}
@@ -186,31 +236,36 @@ func (r HookRegistry) GetIter[T any](identifiers ...string) iter.Seq[T] {
 			}
 
 			// Sort the hooks by order.
-			slices.SortFunc(hd.hooks, func(i, j *_Hook) int {
+			slices.SortFunc(hd.Hooks, func(i, j *_Hook) int {
 				// Sort by order, the higher the order the later it is called
-				if i.Order < j.Order {
-					return -1
-				} else if i.Order > j.Order {
-					return 1
-				}
-				return 0
+				return cmp.Compare(i.Order, j.Order)
 			})
 
 		buildHooks:
 			// Cast the hooks back to function types
-			typeOfT := reflect.TypeFor[T]()
-			for _, hook := range hd.hooks {
-				if !hook.TFunc.ConvertibleTo(typeOfT) {
-					panic(fmt.Sprintf(
-						"hook %p is not of type %T but %s, cannot convert.",
-						hook, hook.Func, typeOfT,
-					))
-				}
+			var cachedHooks []T
+			if __USE_CACHING {
+				cachedHooks = make([]T, len(hd.Hooks))
+			}
 
-				if !yield(hook.VFunc.Convert(typeOfT).Interface().(T)) {
+			typeOfT := reflect.TypeFor[T]()
+			for i, hook := range hd.Hooks {
+				hookFn := hook.FuncFor[T](typeOfT)
+				if __USE_CACHING {
+					cachedHooks[i] = hookFn
+				}
+				if !yield(hookFn) {
 					return
 				}
 			}
+
+			if !__USE_CACHING {
+				continue
+			}
+
+			hd.chooks = cachedHooks
+			hd.flag = hd.flag | hdFlagCached
+			r[identifier] = hd
 		}
 	}
 }
@@ -240,7 +295,7 @@ func Connect[T any](hookName string) Hook[T] {
 }
 
 // Get the hooks as an iterator
-func GetIter[T any](identifiers ...string) iter.Seq[T] {
+func GetIter[T any](identifiers ...string) (int, iter.Seq[T]) {
 	return DefaultRegistry.GetIter[T](identifiers...)
 }
 
@@ -250,6 +305,6 @@ func GetFrom[T any](registry HookRegistry, identifiers ...string) (h []T) {
 }
 
 // Get the hooks from a registry as an iterator
-func GetIterFrom[T any](registry HookRegistry, identifiers ...string) iter.Seq[T] {
+func GetIterFrom[T any](registry HookRegistry, identifiers ...string) (int, iter.Seq[T]) {
 	return registry.GetIter[T](identifiers...)
 }
