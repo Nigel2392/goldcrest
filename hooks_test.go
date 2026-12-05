@@ -199,3 +199,79 @@ func TestSortOrderNonZeroSkipSort(t *testing.T) {
 		t.Errorf("Expected [2, 1] insertion order, got [%d, %d]", hooks[0](), hooks[1]())
 	}
 }
+
+func TestHooksCaching(t *testing.T) {
+	reg := make(HookRegistry)
+	reg.Register("cache_check", 0, func() int { return 1 })
+
+	if reg["cache_check"].flag&hdFlagCached != 0 {
+		t.Error("Expected cache to not be set before Get")
+	}
+
+	GetFrom[func() int](reg, "cache_check")
+
+	if reg["cache_check"].flag&hdFlagCached == 0 {
+		t.Error("Expected cache to be set after Get")
+	}
+
+	reg.Register("cache_check", 0, func() int { return 2 })
+
+	if reg["cache_check"].flag&hdFlagCached != 0 {
+		t.Error("Expected cache to be cleared after Register")
+	}
+
+	for range GetIterFrom[func() int](reg, "cache_check") {
+	}
+
+	if reg["cache_check"].flag&hdFlagCached == 0 {
+		t.Error("Expected cache to be set after GetIter")
+	}
+}
+
+func BenchmarkGetCached(b *testing.B) {
+	reg := make(HookRegistry)
+	reg.Register("bench", 0, func() int { return 1 }, func() int { return 2 })
+	GetFrom[func() int](reg, "bench") // cache it
+
+	b.ResetTimer()
+	for b.Loop() {
+		_ = GetFrom[func() int](reg, "bench")
+	}
+}
+
+func BenchmarkGetUncached(b *testing.B) {
+	b.ResetTimer()
+	b.StopTimer()
+	reg := make(HookRegistry)
+	reg.Register("bench", 0, func() int { return 1 }, func() int { return 2 })
+	b.StartTimer()
+
+	for b.Loop() {
+		_ = GetFrom[func() int](reg, "bench")
+	}
+}
+
+func BenchmarkGetIterCached(b *testing.B) {
+	reg := make(HookRegistry)
+	reg.Register("bench", 0, func() int { return 1 }, func() int { return 2 })
+	for range GetIterFrom[func() int](reg, "bench") {
+	} // cache it
+
+	b.ResetTimer()
+	for b.Loop() {
+		for range GetIterFrom[func() int](reg, "bench") {
+		}
+	}
+}
+
+func BenchmarkGetIterUncached(b *testing.B) {
+	b.ResetTimer()
+	for b.Loop() {
+		b.StopTimer()
+		reg := make(HookRegistry)
+		reg.Register("bench", 0, func() int { return 1 }, func() int { return 2 })
+		b.StartTimer()
+		for range GetIterFrom[func() int](reg, "bench") {
+		}
+	}
+}

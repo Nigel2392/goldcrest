@@ -63,6 +63,17 @@ func newHook(order int, f interface{}) *_Hook {
 
 type HookRegistry map[string]hookData
 
+func (r HookRegistry) Connect[T any](hookName string) Hook[T] {
+	if _, ok := r[hookName]; ok {
+		panic("hook cannot be connected multiple times")
+	}
+
+	return &hook[T]{
+		name:     hookName,
+		registry: r,
+	}
+}
+
 func (h HookRegistry) Register(identifier string, order int, hooks ...interface{}) {
 	var d, ok = h[identifier]
 	if !ok {
@@ -222,6 +233,10 @@ func Unregister(identifier string) {
 // Get the hooks
 func Get[T any](identifiers ...string) (h []T) {
 	return DefaultRegistry.Get[T](identifiers...)
+}
+
+func Connect[T any](hookName string) Hook[T] {
+	return DefaultRegistry.Connect[T](hookName)
 }
 
 // Get the hooks as an iterator
